@@ -1,0 +1,646 @@
+*=========================================================
+* AOI321 DOMINO  -  FINALE (non-complex: delays, power, all waveforms)
+*
+*   OUT = !( A.B.C + D.E + F )        Cload = 20 fF
+*
+* Structure (3 footed domino stages + output inverter):
+*   stage 1 : net35 --A--net64--B--net63--C--net62--footer(clk)
+*             inverter net35 -> net66
+*   stage 2 : net44 --net66-------------------net74--footer(clk)
+*             net44 --D--net75--E-------------net74
+*             inverter net44 -> net78
+*   stage 3 : net53 --net78--net85--footer(clk)
+*             net53 --F------net85
+*             inverters net53 -> net87 -> out
+*   Each stage has a clocked header PMOS and a weak keeper PMOS.
+*
+* Delay stimulus rule (project notes, sec. 6 and 7):
+*   Propagation  : charge the internal stack nodes first, then
+*                  discharge them through the slowest valid path
+*                  (toggle the input FARTHEST from the dynamic node).
+*   Contamination: pre-discharge the internal nodes, then toggle
+*                  the input CLOSEST to the dynamic node.
+*
+*   case 1  TPD_ABC : A=B=1 and D=1 (E=0) in precharge, C toggles
+*                     -> net64, net63 (stage 1) and net75 (stage 2)
+*                        are charged by the header before C rises,
+*                        so C must discharge them too.
+*   case 2  TCD_ABC : B=C=1 in precharge, A toggles
+*                     -> net64, net63, net62 are pulled to 0 by the
+*                        footer at clk rise, 5 ns before A rises.
+*   case 3  TPD_DE  : A=B=1 (C=0) and D=1 in precharge, E toggles
+*                     -> net75 charged before E rises.
+*                     A,B ON = side inputs ON for worst TPD (same rule
+*                     as case 6; matters in a single-stage/complex gate,
+*                     no effect here: side-input test 13 Nov, identical).
+*   case 4  TCD_DE  : E=1 in precharge, D toggles
+*                     -> net75 pre-discharged through E + footer.
+*   case 5  TCD_F   : F toggles alone (1 stage: shortest path).
+*                     net85 is held at 0 by the footer in evaluate.
+*   case 6  TPD_F   : A=B=1 (C=0), D=1 (E=0), F toggles
+*                     (stages 1,2 partly on but never complete -> net78 = 0)
+*
+*   GATE TPD = max of all 6 case delays  (expected: TPD_ABC)
+*   GATE TCD = min of all 6 case delays  (expected: TCD_F)
+*=========================================================
+
+
+*=========================================================
+* PVT CORNER  -  keep ONE run block active (no *), comment the other 5
+*
+*   run  process  model file         SUPPLY   .TEMP
+*    1   SS       minNminP.cir       1.08     125
+*    2   SS       minNminP.cir       1.08      25
+*    3   SS       minNminP.cir       1.08     -40
+*    4   TT       typNtypP.cir       1.20      25
+*    5   FF       maxNmaxP.cir       1.32     125
+*    6   FF       maxNmaxP.cir       1.32     -40
+*
+* Read GATE_TPD and GATE_TCD from every run and fill the table.
+* Worst TPD and best TCD corner = from the results, not assumed.
+*=========================================================
+
+* --- RUN 1 : SS 1.08V 125C ---
+.include /modelfile_65nm/minNminP.cir
+.param SUPPLY = 1.08
+.TEMP 125
+
+* --- RUN 2 : SS 1.08V 25C ---
+*.include /modelfile_65nm/minNminP.cir
+*.param SUPPLY = 1.08
+*.TEMP 25
+
+* --- RUN 3 : SS 1.08V -40C ---
+*.include /modelfile_65nm/minNminP.cir
+*.param SUPPLY = 1.08
+*.TEMP -40
+
+* --- RUN 4 : TT 1.20V 25C ---
+*.include /modelfile_65nm/typNtypP.cir
+*.param SUPPLY = 1.20
+*.TEMP 25
+
+* --- RUN 5 : FF 1.32V 125C ---
+*.include /modelfile_65nm/maxNmaxP.cir
+*.param SUPPLY = 1.32
+*.TEMP 125
+
+* --- RUN 6 : FF 1.32V -40C ---
+*.include /modelfile_65nm/maxNmaxP.cir
+*.param SUPPLY = 1.32
+*.TEMP -40
+
+
+*=========================================================
+* MONTE CARLO  (keep commented for the 6 normal corner runs)
+*
+* Run it only at the worst corner of each parameter
+* (pick that corner block above, then uncomment .MC):
+*   Fall propagation (GATE_TPD)  -> RUN 1  SS 1.08V 125C
+*   Fall contamination (GATE_TCD)-> RUN 6  FF 1.32V -40C
+*   P_dynamic (PDYN)             -> RUN 5  FF 1.32V 125C
+*   P_static / Ileak (worst)     -> RUN 5  FF 1.32V 125C
+* Read mean and sigma of each .measure from the .chi file
+* and report mean +/- 3 sigma. If sigma = 0, the model file
+* has no statistical variation and MC is not doing anything.
+*=========================================================
+
+*.MC 100 SEED=12345
+
+
+*=========================================================
+* CIRCUIT
+*   n_cmp.src.net : all NMOS bulks on gnd, all PMOS bulks on vdd
+*   (same as the schematic and the layout, p-substrate)
+*=========================================================
+
+* POST-LAYOUT: Calibre xRC netlist (same pin order as n_cmp.src.net)
+*.include n_cmp.src.net
+.include n_cmp.pex.spi
+
+.param tend = 540n
+
+V_VDD vdd 0 DC SUPPLY
+V_GND gnd 0 DC 0
+
+* Pin order: A B C D E F clk gnd out vdd
+* V_CKX = 0 V meter: clock-pin current of X1 only (XL1-XL7 also sit on clk)
+V_CKX clk clkx DC 0
+X1 A B C D E F clkx gnd out vdd n_cmp
+
+C_LOAD out 0 20f
+
+
+*=========================================================
+* CLOCK   period 40 ns, eval of cycle k = [20+40k , 40+40k] ns
+*=========================================================
+
+VCLK clk 0 PULSE(0 SUPPLY 20n 10p 10p 20n 40n)
+
+
+*=========================================================
+* INPUTS
+*
+* cycle  eval(ns)   case
+*   0     20- 40    idle (all 0)
+*   1     60- 80    case 1 : A B D set @50n, C toggles @65n
+*   2    100-120    idle
+*   3    140-160    case 2 : B C set @130n, A toggles @145n
+*   4    180-200    idle
+*   5    220-240    case 3 : A B D set @210n, E toggles @225n
+*   6    260-280    idle
+*   7    300-320    case 4 : E set @290n,   D toggles @305n
+*   8    340-360    idle
+*   9    380-400    case 5 : F toggles @385n
+*  10    420-440    idle
+*  11    460-480    case 6 : A B D set @450n, F toggles @465n
+*  12    500-520    idle
+*
+* Static inputs are set mid-precharge (this is the internal-node
+* preconditioning), the toggling input rises 5 ns after clk
+* (inside evaluate, 0->1 = legal domino input).
+* Everything returns to 0 mid-precharge after each case.
+*=========================================================
+
+V_A A 0 PWL(0 0  50n 0  50.02n SUPPLY  90n SUPPLY  90.02n 0
++           145n 0  145.02n SUPPLY  170n SUPPLY  170.02n 0
++           210n 0  210.02n SUPPLY  250n SUPPLY  250.02n 0
++           450n 0  450.02n SUPPLY  490n SUPPLY  490.02n 0)
+
+V_B B 0 PWL(0 0  50n 0  50.02n SUPPLY  90n SUPPLY  90.02n 0
++           130n 0  130.02n SUPPLY  170n SUPPLY  170.02n 0
++           210n 0  210.02n SUPPLY  250n SUPPLY  250.02n 0
++           450n 0  450.02n SUPPLY  490n SUPPLY  490.02n 0)
+
+V_C C 0 PWL(0 0  65n 0  65.02n SUPPLY  90n SUPPLY  90.02n 0
++           130n 0  130.02n SUPPLY  170n SUPPLY  170.02n 0)
+
+V_D D 0 PWL(0 0  50n 0  50.02n SUPPLY  90n SUPPLY  90.02n 0
++           210n 0  210.02n SUPPLY  250n SUPPLY  250.02n 0
++           305n 0  305.02n SUPPLY  330n SUPPLY  330.02n 0
++           450n 0  450.02n SUPPLY  490n SUPPLY  490.02n 0)
+
+V_E E 0 PWL(0 0  225n 0  225.02n SUPPLY  250n SUPPLY  250.02n 0
++           290n 0  290.02n SUPPLY  330n SUPPLY  330.02n 0)
+
+V_F F 0 PWL(0 0  385n 0  385.02n SUPPLY  410n SUPPLY  410.02n 0
++           465n 0  465.02n SUPPLY  490n SUPPLY  490.02n 0)
+
+
+*=========================================================
+* FUNCTIONAL CHECK  (notes sec. 8: confirm the logic first)
+*   expect ~SUPPLY in idle cycles, ~0 at the end of each case
+*=========================================================
+
+.measure tran VOUT_IDLE0 FIND v(out) AT=39n
+.measure tran VOUT_C1    FIND v(out) AT=79n
+.measure tran VOUT_IDLE2 FIND v(out) AT=119n
+.measure tran VOUT_C2    FIND v(out) AT=159n
+.measure tran VOUT_C3    FIND v(out) AT=239n
+.measure tran VOUT_C4    FIND v(out) AT=319n
+.measure tran VOUT_C5    FIND v(out) AT=399n
+.measure tran VOUT_C6    FIND v(out) AT=479n
+.measure tran VOUT_IDLE12 FIND v(out) AT=519n
+
+
+*=========================================================
+* DELAYS   input rise 50%  ->  OUT fall 50%
+*=========================================================
+
+.measure tran TPD_ABC TRIG v(C) VAL='SUPPLY/2' TD=60n  RISE=1
++                     TARG v(out) VAL='SUPPLY/2' TD=60n  FALL=1
+
+.measure tran TCD_ABC TRIG v(A) VAL='SUPPLY/2' TD=140n RISE=1
++                     TARG v(out) VAL='SUPPLY/2' TD=140n FALL=1
+
+.measure tran TPD_DE  TRIG v(E) VAL='SUPPLY/2' TD=220n RISE=1
++                     TARG v(out) VAL='SUPPLY/2' TD=220n FALL=1
+
+.measure tran TCD_DE  TRIG v(D) VAL='SUPPLY/2' TD=300n RISE=1
++                     TARG v(out) VAL='SUPPLY/2' TD=300n FALL=1
+
+.measure tran TCD_F   TRIG v(F) VAL='SUPPLY/2' TD=380n RISE=1
++                     TARG v(out) VAL='SUPPLY/2' TD=380n FALL=1
+
+.measure tran TPD_F   TRIG v(F) VAL='SUPPLY/2' TD=460n RISE=1
++                     TARG v(out) VAL='SUPPLY/2' TD=460n FALL=1
+
+
+*=========================================================
+* WORST CASE OF THE WHOLE GATE
+*   GATE_TPD = slowest case  -> propagation delay
+*   GATE_TCD = fastest case  -> contamination delay
+*=========================================================
+
+.measure tran GATE_TPD PARAM='max(max(max(max(max(TPD_ABC,TCD_ABC),TPD_DE),TCD_DE),TCD_F),TPD_F)'
+.measure tran GATE_TCD PARAM='min(min(min(min(min(TPD_ABC,TCD_ABC),TPD_DE),TCD_DE),TCD_F),TPD_F)'
+
+
+*=========================================================
+* OUT FALL TIME (80->20 %, in evaluate) and
+* OUT RISE TIME (20->80 %, in the precharge right after)
+*=========================================================
+
+.measure tran TFALL_1 TRIG v(out) VAL='0.8*SUPPLY' TD=60n  FALL=1
++                     TARG v(out) VAL='0.2*SUPPLY' TD=60n  FALL=1
+.measure tran TRISE_1 TRIG v(out) VAL='0.2*SUPPLY' TD=80n  RISE=1
++                     TARG v(out) VAL='0.8*SUPPLY' TD=80n  RISE=1
+
+.measure tran TFALL_2 TRIG v(out) VAL='0.8*SUPPLY' TD=140n FALL=1
++                     TARG v(out) VAL='0.2*SUPPLY' TD=140n FALL=1
+.measure tran TRISE_2 TRIG v(out) VAL='0.2*SUPPLY' TD=160n RISE=1
++                     TARG v(out) VAL='0.8*SUPPLY' TD=160n RISE=1
+
+.measure tran TFALL_3 TRIG v(out) VAL='0.8*SUPPLY' TD=220n FALL=1
++                     TARG v(out) VAL='0.2*SUPPLY' TD=220n FALL=1
+.measure tran TRISE_3 TRIG v(out) VAL='0.2*SUPPLY' TD=240n RISE=1
++                     TARG v(out) VAL='0.8*SUPPLY' TD=240n RISE=1
+
+.measure tran TFALL_4 TRIG v(out) VAL='0.8*SUPPLY' TD=300n FALL=1
++                     TARG v(out) VAL='0.2*SUPPLY' TD=300n FALL=1
+.measure tran TRISE_4 TRIG v(out) VAL='0.2*SUPPLY' TD=320n RISE=1
++                     TARG v(out) VAL='0.8*SUPPLY' TD=320n RISE=1
+
+.measure tran TFALL_5 TRIG v(out) VAL='0.8*SUPPLY' TD=380n FALL=1
++                     TARG v(out) VAL='0.2*SUPPLY' TD=380n FALL=1
+.measure tran TRISE_5 TRIG v(out) VAL='0.2*SUPPLY' TD=400n RISE=1
++                     TARG v(out) VAL='0.8*SUPPLY' TD=400n RISE=1
+
+.measure tran TFALL_6 TRIG v(out) VAL='0.8*SUPPLY' TD=460n FALL=1
++                     TARG v(out) VAL='0.2*SUPPLY' TD=460n FALL=1
+.measure tran TRISE_6 TRIG v(out) VAL='0.2*SUPPLY' TD=480n RISE=1
++                     TARG v(out) VAL='0.8*SUPPLY' TD=480n RISE=1
+
+
+*=========================================================
+* POWER AND CHARGE  (drawn from VDD)
+*   case window = its evaluate + the precharge after it
+*=========================================================
+
+.DEFWAVE isup = -I(V_VDD)
+.DEFWAVE psup = -V(vdd)*I(V_VDD)
+
+.measure tran PAVG    AVG   W(psup) FROM=20n  TO=tend
+.measure tran QTOTAL  INTEG W(isup) FROM=20n  TO=tend
+
+.measure tran Q_CASE1 INTEG W(isup) FROM=60n  TO=100n
+.measure tran Q_CASE2 INTEG W(isup) FROM=140n TO=180n
+.measure tran Q_CASE3 INTEG W(isup) FROM=220n TO=260n
+.measure tran Q_CASE4 INTEG W(isup) FROM=300n TO=340n
+.measure tran Q_CASE5 INTEG W(isup) FROM=380n TO=420n
+.measure tran Q_CASE6 INTEG W(isup) FROM=460n TO=500n
+
+* energy per case from VDD (J)
+.measure tran E_CASE1 PARAM='Q_CASE1*SUPPLY'
+.measure tran E_CASE2 PARAM='Q_CASE2*SUPPLY'
+.measure tran E_CASE3 PARAM='Q_CASE3*SUPPLY'
+.measure tran E_CASE4 PARAM='Q_CASE4*SUPPLY'
+.measure tran E_CASE5 PARAM='Q_CASE5*SUPPLY'
+.measure tran E_CASE6 PARAM='Q_CASE6*SUPPLY'
+
+
+*=========================================================
+* STATIC (LEAKAGE) POWER  -  DC operating point (.DC)
+*
+*   Leakage is nA-level. Averaging the transient supply
+*   current gives simulator noise of +-20 nW, larger than
+*   the leakage itself, so leakage is taken from DC instead.
+*
+*   XL1..XL7 = 7 extra copies of the gate, one per input
+*   state, each with its own supply V_L1..V_L7 (so its
+*   current is separate from V_VDD of X1).
+*   .DC sweeps VCLK from 0 to SUPPLY: every copy starts
+*   precharged (clk=0, dynamic nodes high), then goes to
+*   evaluate (clk=1). The keeper holds the out=1 states
+*   high, as in real operation.
+*     PSTAT_Ek : evaluate  (clk = SUPPLY), state k
+*     PSTAT_Pk : precharge (clk = 0),      state k
+*     VL_k     : out of copy k in evaluate (S1-S3 ~SUPPLY, S4-S7 ~0)
+*=========================================================
+
+V_HI hi 0 DC SUPPLY
+
+*     A   B   C   D   E   F   clk gnd out   vdd
+* S1: all inputs 0
+XL1 gnd gnd gnd gnd gnd gnd clk gnd outl1 vddl1 n_cmp
+* S2: A=B=1, D=1
+XL2 hi hi gnd hi gnd gnd clk gnd outl2 vddl2 n_cmp
+* S3: B=C=1, E=1
+XL3 gnd hi hi gnd hi gnd clk gnd outl3 vddl3 n_cmp
+* S4: A=B=C=1
+XL4 hi hi hi gnd gnd gnd clk gnd outl4 vddl4 n_cmp
+* S5: D=E=1
+XL5 gnd gnd gnd hi hi gnd clk gnd outl5 vddl5 n_cmp
+* S6: F=1
+XL6 gnd gnd gnd gnd gnd hi clk gnd outl6 vddl6 n_cmp
+* S7: all inputs 1
+XL7 hi hi hi hi hi hi clk gnd outl7 vddl7 n_cmp
+
+V_L1 vddl1 0 DC SUPPLY
+V_L2 vddl2 0 DC SUPPLY
+V_L3 vddl3 0 DC SUPPLY
+V_L4 vddl4 0 DC SUPPLY
+V_L5 vddl5 0 DC SUPPLY
+V_L6 vddl6 0 DC SUPPLY
+V_L7 vddl7 0 DC SUPPLY
+
+.DEFWAVE pl1 = -V(vddl1)*I(V_L1)
+.DEFWAVE pl2 = -V(vddl2)*I(V_L2)
+.DEFWAVE pl3 = -V(vddl3)*I(V_L3)
+.DEFWAVE pl4 = -V(vddl4)*I(V_L4)
+.DEFWAVE pl5 = -V(vddl5)*I(V_L5)
+.DEFWAVE pl6 = -V(vddl6)*I(V_L6)
+.DEFWAVE pl7 = -V(vddl7)*I(V_L7)
+
+.DC VCLK 0 SUPPLY 0.01
+
+.measure DC PSTAT_E1 FIND W(pl1) AT=SUPPLY
+.measure DC PSTAT_E2 FIND W(pl2) AT=SUPPLY
+.measure DC PSTAT_E3 FIND W(pl3) AT=SUPPLY
+.measure DC PSTAT_E4 FIND W(pl4) AT=SUPPLY
+.measure DC PSTAT_E5 FIND W(pl5) AT=SUPPLY
+.measure DC PSTAT_E6 FIND W(pl6) AT=SUPPLY
+.measure DC PSTAT_E7 FIND W(pl7) AT=SUPPLY
+.measure DC PSTAT_P1 FIND W(pl1) AT=0
+.measure DC PSTAT_P2 FIND W(pl2) AT=0
+.measure DC PSTAT_P3 FIND W(pl3) AT=0
+.measure DC PSTAT_P4 FIND W(pl4) AT=0
+.measure DC PSTAT_P5 FIND W(pl5) AT=0
+.measure DC PSTAT_P6 FIND W(pl6) AT=0
+.measure DC PSTAT_P7 FIND W(pl7) AT=0
+.measure DC VL_1 FIND V(outl1) AT=SUPPLY
+.measure DC VL_2 FIND V(outl2) AT=SUPPLY
+.measure DC VL_3 FIND V(outl3) AT=SUPPLY
+.measure DC VL_4 FIND V(outl4) AT=SUPPLY
+.measure DC VL_5 FIND V(outl5) AT=SUPPLY
+.measure DC VL_6 FIND V(outl6) AT=SUPPLY
+.measure DC VL_7 FIND V(outl7) AT=SUPPLY
+
+.measure DC PSTAT_MAX PARAM='max(max(max(max(max(max(max(max(max(max(max(max(max(PSTAT_E1,PSTAT_E2),PSTAT_E3),PSTAT_E4),PSTAT_E5),PSTAT_E6),PSTAT_E7),PSTAT_P1),PSTAT_P2),PSTAT_P3),PSTAT_P4),PSTAT_P5),PSTAT_P6),PSTAT_P7)'
+.measure DC ILEAK_MAX PARAM='PSTAT_MAX/SUPPLY'
+.measure DC PSTAT_AVG PARAM='(PSTAT_E1+PSTAT_E2+PSTAT_E3+PSTAT_E4+PSTAT_E5+PSTAT_E6+PSTAT_E7+PSTAT_P1+PSTAT_P2+PSTAT_P3+PSTAT_P4+PSTAT_P5+PSTAT_P6+PSTAT_P7)/14'
+
+*=========================================================
+* DYNAMIC POWER  (same method as the NAND3 assignment)
+*   integrate i(VDD) ONLY where it spikes; where it is flat
+*   it is static (taken from DC above)
+*   each switching cycle (eval start t0) has 2 spikes:
+*     EV = evaluate : toggling input rises at t0+5n,
+*          dynamic node(s) discharge, out switches
+*     PR = precharge: clk falls at t0+20n, nodes recharge
+*   spike times read from i(V_VDD) in EZwave at the slowest
+*   corner (POST-layout SS 1.08V 125C):
+*     case1 EV 65.0-65.5n   PR 80.0-81.2n
+*     case2 EV 145.0-145.5n PR 160.0-161.0n
+*     case3 EV 225.0-225.3n PR 240.0-241.0n
+*     case4 EV 305.0-305.3n PR 320.0-321.0n
+*     case5 EV 385.0-385.2n PR 400.0-401.0n
+*     case6 EV 465.0-465.2n PR 480.0-481.0n
+*   window = spike + margin : EV t0+5n..t0+6.5n,
+*                             PR t0+20n..t0+22.5n
+*   CLOCK POWER is counted too (Prof: CK power included):
+*     QCK  = clk-rise spike in i(VDD), window t0..t0+1.5n
+*     QCKS = charge the clock source pushes into the clk pin
+*            of X1 at clk rise, I(V_CKX), window t0..t0+1.5n
+*   not counted: set-up input edges at t0-10n / t0+30n
+*   (preconditioning)
+*   power = spike energy of one cycle / TCLK (40 ns, 25 MHz)
+*   PNC_k  = SUPPLY*(QEV+QPR)/TCLK        (no clock, old value)
+*   PCLK_k = SUPPLY*(QCK+QCKS)/TCLK       (clock power)
+*   PDYN_k = PNC_k + PCLK_k
+*   PDYN   = worst of PDYN_1..6, incl. clock (report value)
+*   PDYN_NOCLK / PCLK = worst of PNC_k / PCLK_k (comparison)
+*   PDYN_CHK = case 1 with 6 ns windows -> must equal PNC_1
+*=========================================================
+
+.param TCLK = 40n
+.measure tran QEV_1 INTEG W(isup) FROM=65n TO=66.5n
+.measure tran QPR_1 INTEG W(isup) FROM=80n TO=82.5n
+.measure tran QEV_2 INTEG W(isup) FROM=145n TO=146.5n
+.measure tran QPR_2 INTEG W(isup) FROM=160n TO=162.5n
+.measure tran QEV_3 INTEG W(isup) FROM=225n TO=226.5n
+.measure tran QPR_3 INTEG W(isup) FROM=240n TO=242.5n
+.measure tran QEV_4 INTEG W(isup) FROM=305n TO=306.5n
+.measure tran QPR_4 INTEG W(isup) FROM=320n TO=322.5n
+.measure tran QEV_5 INTEG W(isup) FROM=385n TO=386.5n
+.measure tran QPR_5 INTEG W(isup) FROM=400n TO=402.5n
+.measure tran QEV_6 INTEG W(isup) FROM=465n TO=466.5n
+.measure tran QPR_6 INTEG W(isup) FROM=480n TO=482.5n
+.measure tran PNC_1 PARAM='SUPPLY*(QEV_1+QPR_1)/TCLK'
+.measure tran PNC_2 PARAM='SUPPLY*(QEV_2+QPR_2)/TCLK'
+.measure tran PNC_3 PARAM='SUPPLY*(QEV_3+QPR_3)/TCLK'
+.measure tran PNC_4 PARAM='SUPPLY*(QEV_4+QPR_4)/TCLK'
+.measure tran PNC_5 PARAM='SUPPLY*(QEV_5+QPR_5)/TCLK'
+.measure tran PNC_6 PARAM='SUPPLY*(QEV_6+QPR_6)/TCLK'
+.measure tran PDYN_NOCLK PARAM='max(max(max(max(max(PNC_1,PNC_2),PNC_3),PNC_4),PNC_5),PNC_6)'
+* --- clock power ---
+.DEFWAVE ickx = I(V_CKX)
+.measure tran QCK_1 INTEG W(isup) FROM=60n TO=61.5n
+.measure tran QCK_2 INTEG W(isup) FROM=140n TO=141.5n
+.measure tran QCK_3 INTEG W(isup) FROM=220n TO=221.5n
+.measure tran QCK_4 INTEG W(isup) FROM=300n TO=301.5n
+.measure tran QCK_5 INTEG W(isup) FROM=380n TO=381.5n
+.measure tran QCK_6 INTEG W(isup) FROM=460n TO=461.5n
+.measure tran QCKS_1 INTEG W(ickx) FROM=60n TO=61.5n
+.measure tran QCKS_2 INTEG W(ickx) FROM=140n TO=141.5n
+.measure tran QCKS_3 INTEG W(ickx) FROM=220n TO=221.5n
+.measure tran QCKS_4 INTEG W(ickx) FROM=300n TO=301.5n
+.measure tran QCKS_5 INTEG W(ickx) FROM=380n TO=381.5n
+.measure tran QCKS_6 INTEG W(ickx) FROM=460n TO=461.5n
+.measure tran PCLK_1 PARAM='SUPPLY*(QCK_1+QCKS_1)/TCLK'
+.measure tran PCLK_2 PARAM='SUPPLY*(QCK_2+QCKS_2)/TCLK'
+.measure tran PCLK_3 PARAM='SUPPLY*(QCK_3+QCKS_3)/TCLK'
+.measure tran PCLK_4 PARAM='SUPPLY*(QCK_4+QCKS_4)/TCLK'
+.measure tran PCLK_5 PARAM='SUPPLY*(QCK_5+QCKS_5)/TCLK'
+.measure tran PCLK_6 PARAM='SUPPLY*(QCK_6+QCKS_6)/TCLK'
+.measure tran PDYN_1 PARAM='PNC_1+PCLK_1'
+.measure tran PDYN_2 PARAM='PNC_2+PCLK_2'
+.measure tran PDYN_3 PARAM='PNC_3+PCLK_3'
+.measure tran PDYN_4 PARAM='PNC_4+PCLK_4'
+.measure tran PDYN_5 PARAM='PNC_5+PCLK_5'
+.measure tran PDYN_6 PARAM='PNC_6+PCLK_6'
+.measure tran PCLK PARAM='max(max(max(max(max(PCLK_1,PCLK_2),PCLK_3),PCLK_4),PCLK_5),PCLK_6)'
+.measure tran PDYN PARAM='max(max(max(max(max(PDYN_1,PDYN_2),PDYN_3),PDYN_4),PDYN_5),PDYN_6)'
+.measure tran QEV_CHK INTEG W(isup) FROM=65n TO=71n
+.measure tran QPR_CHK INTEG W(isup) FROM=80n TO=86n
+.measure tran PDYN_CHK PARAM='SUPPLY*(QEV_CHK+QPR_CHK)/TCLK'
+
+
+*=========================================================
+* PROBES
+*=========================================================
+
+* Specify which outputs you want to see
+* Here all voltages and currents are specified
+*   v(*)    : all top-level nodes  (clk, A-F, out, vdd, gnd)
+*   v(X1.*) : all internal nodes   (net35, net66, net44, net78, net53, net87 ...)
+*   i(*)    : all currents         (incl. I(V_VDD) supply current, I(VCLK))
+.probe v(*) v(X1.*)
+.probe i(*)
+
+.tran 1p tend
+
+
+*=========================================================
+* STATIC POWER / LEAKAGE  (integration, X1 only, SAME stimulus)
+*   every flat region of i(VDD) between two events (CLK edge or
+*   input change) of the delay/dynamic stimulus. Window = whole flat
+*   part: 2.5 ns after the edge (spike over) to 0.2 ns before next edge.
+*   P_k = SUPPLY * INTEG(isup) / window
+*   PFL_MAX = max P_k     PFL_AVG = SUPPLY * sum(Q) / sum(window)
+*   ILF = PFL_MAX / SUPPLY
+*=========================================================
+* flat 20-40n  CLK=H
+.measure tran QF1 INTEG W(isup) FROM=22.5n TO=39.8n
+.measure tran PF1 PARAM='SUPPLY*QF1/17.3n'
+* flat 40-50n  CLK=L
+.measure tran QF2 INTEG W(isup) FROM=42.5n TO=49.8n
+.measure tran PF2 PARAM='SUPPLY*QF2/7.3n'
+* flat 50-60n  CLK=L
+.measure tran QF3 INTEG W(isup) FROM=52.5n TO=59.8n
+.measure tran PF3 PARAM='SUPPLY*QF3/7.3n'
+* flat 60-65n  CLK=H
+.measure tran QF4 INTEG W(isup) FROM=62.5n TO=64.8n
+.measure tran PF4 PARAM='SUPPLY*QF4/2.3n'
+* flat 65-80n  CLK=H
+.measure tran QF5 INTEG W(isup) FROM=67.5n TO=79.8n
+.measure tran PF5 PARAM='SUPPLY*QF5/12.3n'
+* flat 80-90n  CLK=L
+.measure tran QF6 INTEG W(isup) FROM=82.5n TO=89.8n
+.measure tran PF6 PARAM='SUPPLY*QF6/7.3n'
+* flat 90-100n  CLK=L
+.measure tran QF7 INTEG W(isup) FROM=92.5n TO=99.8n
+.measure tran PF7 PARAM='SUPPLY*QF7/7.3n'
+* flat 100-120n  CLK=H
+.measure tran QF8 INTEG W(isup) FROM=102.5n TO=119.8n
+.measure tran PF8 PARAM='SUPPLY*QF8/17.3n'
+* flat 120-130n  CLK=L
+.measure tran QF9 INTEG W(isup) FROM=122.5n TO=129.8n
+.measure tran PF9 PARAM='SUPPLY*QF9/7.3n'
+* flat 130-140n  CLK=L
+.measure tran QF10 INTEG W(isup) FROM=132.5n TO=139.8n
+.measure tran PF10 PARAM='SUPPLY*QF10/7.3n'
+* flat 140-145n  CLK=H
+.measure tran QF11 INTEG W(isup) FROM=142.5n TO=144.8n
+.measure tran PF11 PARAM='SUPPLY*QF11/2.3n'
+* flat 145-160n  CLK=H
+.measure tran QF12 INTEG W(isup) FROM=147.5n TO=159.8n
+.measure tran PF12 PARAM='SUPPLY*QF12/12.3n'
+* flat 160-170n  CLK=L
+.measure tran QF13 INTEG W(isup) FROM=162.5n TO=169.8n
+.measure tran PF13 PARAM='SUPPLY*QF13/7.3n'
+* flat 170-180n  CLK=L
+.measure tran QF14 INTEG W(isup) FROM=172.5n TO=179.8n
+.measure tran PF14 PARAM='SUPPLY*QF14/7.3n'
+* flat 180-200n  CLK=H
+.measure tran QF15 INTEG W(isup) FROM=182.5n TO=199.8n
+.measure tran PF15 PARAM='SUPPLY*QF15/17.3n'
+* flat 200-210n  CLK=L
+.measure tran QF16 INTEG W(isup) FROM=202.5n TO=209.8n
+.measure tran PF16 PARAM='SUPPLY*QF16/7.3n'
+* flat 210-220n  CLK=L
+.measure tran QF17 INTEG W(isup) FROM=212.5n TO=219.8n
+.measure tran PF17 PARAM='SUPPLY*QF17/7.3n'
+* flat 220-225n  CLK=H
+.measure tran QF18 INTEG W(isup) FROM=222.5n TO=224.8n
+.measure tran PF18 PARAM='SUPPLY*QF18/2.3n'
+* flat 225-240n  CLK=H
+.measure tran QF19 INTEG W(isup) FROM=227.5n TO=239.8n
+.measure tran PF19 PARAM='SUPPLY*QF19/12.3n'
+* flat 240-250n  CLK=L
+.measure tran QF20 INTEG W(isup) FROM=242.5n TO=249.8n
+.measure tran PF20 PARAM='SUPPLY*QF20/7.3n'
+* flat 250-260n  CLK=L
+.measure tran QF21 INTEG W(isup) FROM=252.5n TO=259.8n
+.measure tran PF21 PARAM='SUPPLY*QF21/7.3n'
+* flat 260-280n  CLK=H
+.measure tran QF22 INTEG W(isup) FROM=262.5n TO=279.8n
+.measure tran PF22 PARAM='SUPPLY*QF22/17.3n'
+* flat 280-290n  CLK=L
+.measure tran QF23 INTEG W(isup) FROM=282.5n TO=289.8n
+.measure tran PF23 PARAM='SUPPLY*QF23/7.3n'
+* flat 290-300n  CLK=L
+.measure tran QF24 INTEG W(isup) FROM=292.5n TO=299.8n
+.measure tran PF24 PARAM='SUPPLY*QF24/7.3n'
+* flat 300-305n  CLK=H
+.measure tran QF25 INTEG W(isup) FROM=302.5n TO=304.8n
+.measure tran PF25 PARAM='SUPPLY*QF25/2.3n'
+* flat 305-320n  CLK=H
+.measure tran QF26 INTEG W(isup) FROM=307.5n TO=319.8n
+.measure tran PF26 PARAM='SUPPLY*QF26/12.3n'
+* flat 320-330n  CLK=L
+.measure tran QF27 INTEG W(isup) FROM=322.5n TO=329.8n
+.measure tran PF27 PARAM='SUPPLY*QF27/7.3n'
+* flat 330-340n  CLK=L
+.measure tran QF28 INTEG W(isup) FROM=332.5n TO=339.8n
+.measure tran PF28 PARAM='SUPPLY*QF28/7.3n'
+* flat 340-360n  CLK=H
+.measure tran QF29 INTEG W(isup) FROM=342.5n TO=359.8n
+.measure tran PF29 PARAM='SUPPLY*QF29/17.3n'
+* flat 360-380n  CLK=L
+.measure tran QF30 INTEG W(isup) FROM=362.5n TO=379.8n
+.measure tran PF30 PARAM='SUPPLY*QF30/17.3n'
+* flat 380-385n  CLK=H
+.measure tran QF31 INTEG W(isup) FROM=382.5n TO=384.8n
+.measure tran PF31 PARAM='SUPPLY*QF31/2.3n'
+* flat 385-400n  CLK=H
+.measure tran QF32 INTEG W(isup) FROM=387.5n TO=399.8n
+.measure tran PF32 PARAM='SUPPLY*QF32/12.3n'
+* flat 400-410n  CLK=L
+.measure tran QF33 INTEG W(isup) FROM=402.5n TO=409.8n
+.measure tran PF33 PARAM='SUPPLY*QF33/7.3n'
+* flat 410-420n  CLK=L
+.measure tran QF34 INTEG W(isup) FROM=412.5n TO=419.8n
+.measure tran PF34 PARAM='SUPPLY*QF34/7.3n'
+* flat 420-440n  CLK=H
+.measure tran QF35 INTEG W(isup) FROM=422.5n TO=439.8n
+.measure tran PF35 PARAM='SUPPLY*QF35/17.3n'
+* flat 440-450n  CLK=L
+.measure tran QF36 INTEG W(isup) FROM=442.5n TO=449.8n
+.measure tran PF36 PARAM='SUPPLY*QF36/7.3n'
+* flat 450-460n  CLK=L
+.measure tran QF37 INTEG W(isup) FROM=452.5n TO=459.8n
+.measure tran PF37 PARAM='SUPPLY*QF37/7.3n'
+* flat 460-465n  CLK=H
+.measure tran QF38 INTEG W(isup) FROM=462.5n TO=464.8n
+.measure tran PF38 PARAM='SUPPLY*QF38/2.3n'
+* flat 465-480n  CLK=H
+.measure tran QF39 INTEG W(isup) FROM=467.5n TO=479.8n
+.measure tran PF39 PARAM='SUPPLY*QF39/12.3n'
+* flat 480-490n  CLK=L
+.measure tran QF40 INTEG W(isup) FROM=482.5n TO=489.8n
+.measure tran PF40 PARAM='SUPPLY*QF40/7.3n'
+* flat 490-500n  CLK=L
+.measure tran QF41 INTEG W(isup) FROM=492.5n TO=499.8n
+.measure tran PF41 PARAM='SUPPLY*QF41/7.3n'
+* flat 500-520n  CLK=H
+.measure tran QF42 INTEG W(isup) FROM=502.5n TO=519.8n
+.measure tran PF42 PARAM='SUPPLY*QF42/17.3n'
+.measure tran PFL_MAX PARAM='max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(max(PF1,PF2),PF3),PF4),PF5),PF6),PF7),PF8),PF9),PF10),PF11),PF12),PF13),PF14),PF15),PF16),PF17),PF18),PF19),PF20),PF21),PF22),PF23),PF24),PF25),PF26),PF27),PF28),PF29),PF30),PF31),PF32),PF33),PF34),PF35),PF36),PF37),PF38),PF39),PF40),PF41),PF42)'
+.measure tran PFL_AVG PARAM='SUPPLY*(QF1+QF2+QF3+QF4+QF5+QF6+QF7+QF8+QF9+QF10+QF11+QF12+QF13+QF14+QF15+QF16+QF17+QF18+QF19+QF20+QF21+QF22+QF23+QF24+QF25+QF26+QF27+QF28+QF29+QF30+QF31+QF32+QF33+QF34+QF35+QF36+QF37+QF38+QF39+QF40+QF41+QF42)/386.6n'
+.measure tran ILF PARAM='PFL_MAX/SUPPLY'
+
+*=========================================================
+* DYNAMIC POWER WITHOUT LEAKAGE  (Prof: subtract leakage)
+*   the spike windows (CLK rise 1.5n, evaluate 1.5n, precharge 2.5n)
+*   also contain the leakage current. Leakage in each window =
+*   flat-region power just before that spike (PFn above) x window.
+*   PLK_k   = (PFa*1.5n + PFb*1.5n + PFc*2.5n) / TCLK
+*   PDYNL_k = PDYN_k - PLK_k        PDYN_NL = worst of PDYNL_k
+*=========================================================
+.measure tran PLK_1 PARAM='(PF3*1.5n+PF4*1.5n+PF5*2.5n)/TCLK'
+.measure tran PDYNL_1 PARAM='PDYN_1-PLK_1'
+.measure tran PLK_2 PARAM='(PF10*1.5n+PF11*1.5n+PF12*2.5n)/TCLK'
+.measure tran PDYNL_2 PARAM='PDYN_2-PLK_2'
+.measure tran PLK_3 PARAM='(PF17*1.5n+PF18*1.5n+PF19*2.5n)/TCLK'
+.measure tran PDYNL_3 PARAM='PDYN_3-PLK_3'
+.measure tran PLK_4 PARAM='(PF24*1.5n+PF25*1.5n+PF26*2.5n)/TCLK'
+.measure tran PDYNL_4 PARAM='PDYN_4-PLK_4'
+.measure tran PLK_5 PARAM='(PF30*1.5n+PF31*1.5n+PF32*2.5n)/TCLK'
+.measure tran PDYNL_5 PARAM='PDYN_5-PLK_5'
+.measure tran PLK_6 PARAM='(PF37*1.5n+PF38*1.5n+PF39*2.5n)/TCLK'
+.measure tran PDYNL_6 PARAM='PDYN_6-PLK_6'
+.measure tran PDYN_NL PARAM='max(max(max(max(max(PDYNL_1,PDYNL_2),PDYNL_3),PDYNL_4),PDYNL_5),PDYNL_6)'
+
+
+.end

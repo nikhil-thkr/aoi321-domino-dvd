@@ -52,6 +52,14 @@ Final slides: [`slides/AOI321_final_deck.pdf`](slides/AOI321_final_deck.pdf)
 | `slides/` | Final presentation (PDF + PPTX) |
 | `netlists/` | Final Eldo testbenches of the non-complex gate (pre- and post-layout) |
 | `images/` | Schematics, layouts, DRC/LVS, waveforms, tables, Monte Carlo plots |
+| `assignments/` | Individual course assignments 1 and 2 (report, netlists, all figures) |
+
+## Course Assignments
+
+| # | Assignment | Folder |
+|---|---|---|
+| 1 | CMOS inverter: sizing, 13-track layout, DRC/LVS/PEX, pre- vs post-layout delay and power at SS 1.08 V 125 °C | [`assignments/assignment-1-cmos-inverter`](assignments/assignment-1-cmos-inverter) |
+| 2 | Three-input CMOS NAND: logical-effort sizing, 6 PVT corners, 13-track layout, PEX, 100-run Monte Carlo | [`assignments/assignment-2-nand3`](assignments/assignment-2-nand3) |
 
 ## Team
 

@@ -1,0 +1,279 @@
+3-INPUT CMOS NAND - PRE-LAYOUT CIR: 6 corners + Monte Carlo (Assignment 2, Nikhil 2024383)
+* ######################################################
+* #        PRE-LAYOUT CIR  -  CMOS 3-INPUT NAND        #
+* #        ELDO SIMULATION, ALL 6 ARCS                   #
+* ######################################################
+* (first line of an Eldo file is always the title)
+* Eldo is case insensitive, comment = line starting with *
+*
+* run      :  eldo nand3_pre.cir
+* results  :  nand3_pre.chi        waveforms : ezwave nand3_pre.wdb &
+*
+* Every run, change ONLY these 2 switches:
+*   SWITCH 1 : PVT corner   -> keep ONE corner block uncommented
+*   SWITCH 3 : Monte Carlo  -> ON only for SS, 1.08V, 125C
+*
+* Run list (PRE):
+*   6 corners, SWITCH 3 off   -> report table values
+*   SS 1.08V 125C, SWITCH 3 on -> 100 Monte Carlo runs (mean, sigma)
+*
+* One transient run, ONE nand, inputs change with time:
+*   0n   - 20n  : arc A  (B=C=1)  A rises 5n, falls 10n
+*   20n  - 40n  : arc B  (A=C=1)  B rises 25n, falls 30n
+*   40n  - 60n  : arc C  (A=B=1)  C rises 45n, falls 50n
+*   60n  - 140n : 8 static states ABC = 000..111, 10n each
+* ######################################################
+
+
+* ======================================================
+* SWITCH 1 : PVT CORNER  (keep ONE block, comment the rest)
+* minNminP = SS, typNtypP = TT, maxNmaxP = FF
+* check FF / TT file names with:  ls /modelfile_65nm/
+* ======================================================
+
+* ---- FF, 1.32V, -40C
+*.include /modelfile_65nm/maxNmaxP.cir
+*.param SUPPLY = 1.32
+*.TEMP = -40
+
+* ---- FF, 1.32V, 125C
+*.include /modelfile_65nm/maxNmaxP.cir
+*.param SUPPLY = 1.32
+*.TEMP = 125
+
+* ---- TT, 1.20V, 25C
+*.include /modelfile_65nm/typNtypP.cir
+*.param SUPPLY = 1.20
+*.TEMP = 25
+
+* ---- SS, 1.08V, 125C   (also the Monte Carlo corner)  <- ACTIVE
+.include /modelfile_65nm/minNminP.cir
+.param SUPPLY = 1.08
+.TEMP = 125
+
+* ---- SS, 1.08V, 25C
+*.include /modelfile_65nm/minNminP.cir
+*.param SUPPLY = 1.08
+*.TEMP = 25
+
+* ---- SS, 1.08V, -40C
+*.include /modelfile_65nm/minNminP.cir
+*.param SUPPLY = 1.08
+*.TEMP = -40
+
+
+* ======================================================
+* SWITCH 2 : NETLIST  (keep ONE block active)
+* ======================================================
+
+* ---------------- PRE-LAYOUT ----------------  <- ACTIVE
+* same as nand3.src.net (Virtuoso schematic):
+*   XM3 / XM4 bulk tied to their own source (net24 / net23), as asked
+*   by the professor -> no body effect in the NMOS stack
+* Sizing (logical effort, matched to unit inverter R):
+*   unit inverter wn = 0.135, wp = 0.27
+*   NMOS 3 in series -> 3*0.135 = 0.405,  PMOS parallel -> 0.27
+* Monte Carlo variation comes from the PDK itself (no extra params):
+*   minNminP.cir loads mismatch.lib "mismatch_mc" -> each transistor
+*   gets its own random Vth0 and beta (DEVX/GAUSS, Pelgrom scaled).
+*   Do NOT add DEV/LOT params here (Eldo warning 1819 -> PDK DEVX off).
+
+.SUBCKT nand3 A B C gnd out vdd
+* ---- PMOS, parallel
+XM2 out C vdd vdd psvtlp w=0.27 l=0.06 nfing=1 ngcon=1 m=1
+XM1 out B vdd vdd psvtlp w=0.27 l=0.06 nfing=1 ngcon=1 m=1
+XM0 out A vdd vdd psvtlp w=0.27 l=0.06 nfing=1 ngcon=1 m=1
+* ---- NMOS, series  out - A - net24 - B - net23 - C - gnd  (bulk = source)
+XM5 net23 C gnd   gnd   nsvtlp w=0.405 l=0.06 nfing=1 ngcon=1 m=1
+XM4 net24 B net23 net23 nsvtlp w=0.405 l=0.06 nfing=1 ngcon=1 m=1
+XM3 out   A net24 net24 nsvtlp w=0.405 l=0.06 nfing=1 ngcon=1 m=1
+.ENDS
+
+* ---------------- POST-LAYOUT ----------------
+* comment the whole PRE block above (.SUBCKT ... .ENDS),
+* then uncomment this line:
+*.include nand3.pex.spi
+* and make the X1 pin order below match the .SUBCKT line in nand3.pex.spi
+
+
+* ======================================================
+* NAND3 INSTANCE
+* pin order = .SUBCKT nand3 A B C gnd out vdd
+* A = NMOS next to output, C = NMOS next to gnd
+* ======================================================
+
+X1 A B C gnd output vdd nand3
+
+
+* ======================================================
+* PARAMETERS
+* ======================================================
+
+.param tend = 140n
+
+
+* ======================================================
+* OUTPUT LOAD
+* ======================================================
+
+Cload output gnd 20f
+
+
+* ======================================================
+* POWER SUPPLIES
+* ======================================================
+
+vsup vdd 0 DC 'SUPPLY'
+vg gnd 0 DC 0
+
+
+* ======================================================
+* INPUTS  (all edges 10 ps = input slope)
+* ======================================================
+* time       A     B     C     output     what is measured
+* 0  - 5n    0     1     1     1
+* 5n         0->1              1->0       tphl_a
+* 10n        1->0              0->1       tplh_a
+* 15n              1->0        stays 1    (setup for arc B)
+* 17n        0->1              stays 1
+* 25n              0->1        1->0       tphl_b
+* 30n              1->0        0->1       tplh_b
+* 35n                    1->0  stays 1    (setup for arc C)
+* 37n              0->1        stays 1
+* 45n                    0->1  1->0       tphl_c
+* 50n                    1->0  0->1       tplh_c
+* 60n - 140n  static states ABC = 000,001,...,111 (10n each)
+
+vA A gnd PWL (0 0  5n 0  5.01n SUPPLY  10n SUPPLY  10.01n 0  17n 0
++ 17.01n SUPPLY  60n SUPPLY  60.01n 0  100n 0  100.01n SUPPLY
++ 140n SUPPLY)
+
+vB B gnd PWL (0 SUPPLY  15n SUPPLY  15.01n 0  25n 0  25.01n SUPPLY
++ 30n SUPPLY  30.01n 0  37n 0  37.01n SUPPLY  60n SUPPLY  60.01n 0
++ 80n 0  80.01n SUPPLY  100n SUPPLY  100.01n 0  120n 0  120.01n SUPPLY
++ 140n SUPPLY)
+
+vC C gnd PWL (0 SUPPLY  35n SUPPLY  35.01n 0  45n 0  45.01n SUPPLY
++ 50n SUPPLY  50.01n 0  70n 0  70.01n SUPPLY  80n SUPPLY  80.01n 0
++ 90n 0  90.01n SUPPLY  100n SUPPLY  100.01n 0  110n 0  110.01n SUPPLY
++ 120n SUPPLY  120.01n 0  130n 0  130.01n SUPPLY  140n SUPPLY)
+
+
+* ======================================================
+* PROBES  (which outputs you want to see)
+* ======================================================
+
+.probe v(*) v(X1.*)
+.probe i(*)
+
+
+* ======================================================
+* REPORT VALUES  (same names as the report table)
+* with Monte Carlo ON these are printed for the nominal run first,
+* then once per MC run
+* ======================================================
+
+* ---- DELAY, 6 arcs  (input 50% -> output 50%)
+.measure tran TPLH_A TRIG v(A) VAL='SUPPLY/2' FALL=1 TD=8n  TARG v(output) VAL='SUPPLY/2' RISE=1 TD=8n
+.measure tran TPHL_A TRIG v(A) VAL='SUPPLY/2' RISE=1 TD=0   TARG v(output) VAL='SUPPLY/2' FALL=1 TD=0
+.measure tran TPLH_B TRIG v(B) VAL='SUPPLY/2' FALL=1 TD=28n TARG v(output) VAL='SUPPLY/2' RISE=1 TD=28n
+.measure tran TPHL_B TRIG v(B) VAL='SUPPLY/2' RISE=1 TD=20n TARG v(output) VAL='SUPPLY/2' FALL=1 TD=20n
+.measure tran TPLH_C TRIG v(C) VAL='SUPPLY/2' FALL=1 TD=48n TARG v(output) VAL='SUPPLY/2' RISE=1 TD=48n
+.measure tran TPHL_C TRIG v(C) VAL='SUPPLY/2' RISE=1 TD=40n TARG v(output) VAL='SUPPLY/2' FALL=1 TD=40n
+
+* ---- average of the 3 arcs, TPD = (TPLH + TPHL)/2
+.measure tran TPLH PARAM='(TPLH_A+TPLH_B+TPLH_C)/3'
+.measure tran TPHL PARAM='(TPHL_A+TPHL_B+TPHL_C)/3'
+.measure tran TPD  PARAM='(TPLH+TPHL)/2'
+
+* ---- STATIC POWER, 8 states ABC = 000..111 (10n each)
+* window = last 5n of each state (switching spike ends < 0.7n after the change)
+* energy integrated over the window, power = energy / 5n
+.measure tran ENERGY_STATIC_000 INTEG '-SUPPLY*I(vsup)' FROM=65n  TO=70n
+.measure tran ENERGY_STATIC_001 INTEG '-SUPPLY*I(vsup)' FROM=75n  TO=80n
+.measure tran ENERGY_STATIC_010 INTEG '-SUPPLY*I(vsup)' FROM=85n  TO=90n
+.measure tran ENERGY_STATIC_011 INTEG '-SUPPLY*I(vsup)' FROM=95n  TO=100n
+.measure tran ENERGY_STATIC_100 INTEG '-SUPPLY*I(vsup)' FROM=105n TO=110n
+.measure tran ENERGY_STATIC_101 INTEG '-SUPPLY*I(vsup)' FROM=115n TO=120n
+.measure tran ENERGY_STATIC_110 INTEG '-SUPPLY*I(vsup)' FROM=125n TO=130n
+.measure tran ENERGY_STATIC_111 INTEG '-SUPPLY*I(vsup)' FROM=135n TO=140n
+.measure tran STATIC_POWER_000 PARAM='ENERGY_STATIC_000/5n'
+.measure tran STATIC_POWER_001 PARAM='ENERGY_STATIC_001/5n'
+.measure tran STATIC_POWER_010 PARAM='ENERGY_STATIC_010/5n'
+.measure tran STATIC_POWER_011 PARAM='ENERGY_STATIC_011/5n'
+.measure tran STATIC_POWER_100 PARAM='ENERGY_STATIC_100/5n'
+.measure tran STATIC_POWER_101 PARAM='ENERGY_STATIC_101/5n'
+.measure tran STATIC_POWER_110 PARAM='ENERGY_STATIC_110/5n'
+.measure tran STATIC_POWER_111 PARAM='ENERGY_STATIC_111/5n'
+.measure tran POWER_STATIC PARAM='(STATIC_POWER_000+STATIC_POWER_001+STATIC_POWER_010+STATIC_POWER_011+STATIC_POWER_100+STATIC_POWER_101+STATIC_POWER_110+STATIC_POWER_111)/8'
+
+* ---- DYNAMIC POWER, integrate only the switching spikes of i(vsup)
+* spike end times read from i(vsup) at SS 1.08V 125C PRE:
+*   A: 5n-5.2n, 10n-11.2n   B: 25n-25.07n, 30n-31.3n   C: 45n-45.03n, 50n-51.5n
+* window = spike + margin (post-layout / slow corners are longer)
+* X1 = input rises, output falls     X2 = input falls, output rises
+* power = energy of one cycle / period 10n (100 MHz)
+.measure tran ENERGY_DYNAMIC_A1 INTEG '-SUPPLY*I(vsup)' FROM=5n  TO=6n
+.measure tran ENERGY_DYNAMIC_A2 INTEG '-SUPPLY*I(vsup)' FROM=10n TO=12n
+.measure tran ENERGY_DYNAMIC_B1 INTEG '-SUPPLY*I(vsup)' FROM=25n TO=26n
+.measure tran ENERGY_DYNAMIC_B2 INTEG '-SUPPLY*I(vsup)' FROM=30n TO=32n
+.measure tran ENERGY_DYNAMIC_C1 INTEG '-SUPPLY*I(vsup)' FROM=45n TO=46n
+.measure tran ENERGY_DYNAMIC_C2 INTEG '-SUPPLY*I(vsup)' FROM=50n TO=52n
+.measure tran ENERGY_DYNAMIC_A PARAM='ENERGY_DYNAMIC_A1+ENERGY_DYNAMIC_A2'
+.measure tran ENERGY_DYNAMIC_B PARAM='ENERGY_DYNAMIC_B1+ENERGY_DYNAMIC_B2'
+.measure tran ENERGY_DYNAMIC_C PARAM='ENERGY_DYNAMIC_C1+ENERGY_DYNAMIC_C2'
+.measure tran POWER_DYNAMIC_A PARAM='ENERGY_DYNAMIC_A/10n'
+.measure tran POWER_DYNAMIC_B PARAM='ENERGY_DYNAMIC_B/10n'
+.measure tran POWER_DYNAMIC_C PARAM='ENERGY_DYNAMIC_C/10n'
+* report value: one switching input (C toggles 0->1->0, A=B=1)
+.measure tran POWER_DYNAMIC PARAM='POWER_DYNAMIC_C'
+
+
+* ======================================================
+* SWITCH 3 : MONTE CARLO  (ON only for SS, 1.08V, 125C)
+* ======================================================
+* ON  = lines below start with '.'   OFF = put '*' in front of each
+* off command:
+*   sed -i 's/^\.MC /*.MC /; s/^\.option AEX/*.option AEX/; s/^\.extract/*.extract/' nand3_pre.cir
+* on command:
+*   sed -i 's/^\*\.MC /.MC /; s/^\*\.option AEX/.option AEX/; s/^\*\.extract/.extract/' nand3_pre.cir
+* 1.08 / 0.54 below are SS supply values -> valid only at the MC corner
+
+.MC 100 SEED=24383 ALL NBBINS=15
+.option AEX DUMP_MCINFO EXTMKSA
+.extract tran label=MC_TPHL_A TPDUD(v(A), v(output), VTH=0.54, AFTER=0,   BEFORE=8n)
+.extract tran label=MC_TPLH_A TPDDU(v(A), v(output), VTH=0.54, AFTER=8n,  BEFORE=15n)
+.extract tran label=MC_TPHL_B TPDUD(v(B), v(output), VTH=0.54, AFTER=20n, BEFORE=28n)
+.extract tran label=MC_TPLH_B TPDDU(v(B), v(output), VTH=0.54, AFTER=28n, BEFORE=35n)
+.extract tran label=MC_TPHL_C TPDUD(v(C), v(output), VTH=0.54, AFTER=40n, BEFORE=48n)
+.extract tran label=MC_TPLH_C TPDDU(v(C), v(output), VTH=0.54, AFTER=48n, BEFORE=55n)
+.extract tran label=MC_TPHL {(extract(MC_TPHL_A)+extract(MC_TPHL_B)+extract(MC_TPHL_C))/3}
+.extract tran label=MC_TPLH {(extract(MC_TPLH_A)+extract(MC_TPLH_B)+extract(MC_TPLH_C))/3}
+.extract tran label=MC_TPD  {(extract(MC_TPHL)+extract(MC_TPLH))/2}
+.extract tran label=MC_I000 AVERAGE(I(vsup), 65n, 70n)
+.extract tran label=MC_I001 AVERAGE(I(vsup), 75n, 80n)
+.extract tran label=MC_I010 AVERAGE(I(vsup), 85n, 90n)
+.extract tran label=MC_I011 AVERAGE(I(vsup), 95n, 100n)
+.extract tran label=MC_I100 AVERAGE(I(vsup), 105n, 110n)
+.extract tran label=MC_I101 AVERAGE(I(vsup), 115n, 120n)
+.extract tran label=MC_I110 AVERAGE(I(vsup), 125n, 130n)
+.extract tran label=MC_I111 AVERAGE(I(vsup), 135n, 140n)
+.extract tran label=MC_POWER_STATIC {-1.08*(extract(MC_I000)+extract(MC_I001)+extract(MC_I010)+extract(MC_I011)+extract(MC_I100)+extract(MC_I101)+extract(MC_I110)+extract(MC_I111))/8}
+.extract tran label=MC_QC1 INTEG(I(vsup), 45n, 46n)
+.extract tran label=MC_QC2 INTEG(I(vsup), 50n, 52n)
+.extract tran label=MC_POWER_DYNAMIC {-1.08*(extract(MC_QC1)+extract(MC_QC2))/10n}
+
+
+* ======================================================
+* TRANSIENT SIMULATION
+* ======================================================
+* default ITOL = 1uA is larger than the nA leakage -> tighten it,
+* HMAX = 5p forces small time steps in the long flat regions
+
+.option EPS=1e-5 ITOL=1e-12 VNTOL=1e-9
+.tran 1p tend 0 5p
+
+.plot tran v(A) v(B) v(C) v(output)
+.plot tran i(vsup)
+
+.end
